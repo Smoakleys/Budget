@@ -9,6 +9,10 @@ A private personal-finance app for iPhone, built as an installable web app. One 
 - **Copilot** – with a Claude API key (Settings → Copilot), questions go straight from the phone to the Claude API with a summary the app computes; Claude can run the app's own forecast and debt engine as tools. Without a key it answers common questions offline from the same engine.
 - **Receipt scanner** – the Scan button in the add sheet. With a key, Claude reads the photo (merchant, date, total, line items by category, optional split). Without one, Tesseract OCR runs on the phone and a parser finds the total and date. You review before anything is saved.
 
+## Free AI
+
+Optional. Copilot can use Gemini's free tier through a small Cloudflare Worker: see [worker/README.md](worker/README.md). Off by default.
+
 ## Privacy and saving
 
 Data lives in the browser's local storage on the device. Setup progress is saved as you go, and the app warns if the browser refuses to save (Private Browsing). Settings has **Back up to a file** and **Restore from a file**.
