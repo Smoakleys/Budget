@@ -1,5 +1,5 @@
 // Unit test for the free AI worker (worker/worker.js) with Google mocked. Run: node tests/worker.test.mjs
-import { handle } from '../worker/worker.js';
+import { handle, cooldown } from '../worker/worker.js';
 const ORIGIN = 'https://smoakleys.github.io';
 let quota = {}, calls = [];
 const MODELS = ['gemini-3.8-flash','gemini-3.6-flash','gemini-3.8-flash-lite','gemini-3.8-flash-preview-09','gemma-4-27b-it','gemini-3.8-flash-image','text-embedding-9','gemini-4-argon'];
@@ -8,6 +8,7 @@ const fetchImpl = async (url, init={}) => {
   if (url.includes('/models?')) return Response.json({models: MODELS.map(n=>({name:'models/'+n, supportedGenerationMethods: n.includes('embed')?['embedContent']:['generateContent']}))});
   const m = url.match(/models\/([^:]+):generateContent/)[1], body = JSON.parse(init.body); calls.push({m, body});
   if (quota[m]===0) return new Response('{"error":{"code":429}}', {status:429});
+  if (quota[m]==='hang') return new Promise((_, rej)=>init.signal.addEventListener('abort', ()=>rej(new Error('aborted'))));
   return Response.json({candidates:[{finishReason:'STOP', content:{parts:[{text:'thinking...', thought:true}, {text:`From ${m}: you can spend **$42**.`}]}}]});
 };
 const env = {GEMINI_API_KEY:'AIza-free', PER_DEVICE_PER_HOUR:'3'};
@@ -36,4 +37,9 @@ r = await handle(req({device:'limitme12345678', ip:'2.2.2.2'}), env, fetchImpl);
 check('per-device hourly limit', r.status===429 && (await r.json()).fallback===true);
 check('pinned GEMINI_MODEL is used', (await (await handle(req({device:'pinned123456789', ip:'3.3.3.3'}), {...env, GEMINI_MODEL:'gemini-3.8-flash-lite'}, fetchImpl)).json()).model==='gemini-3.8-flash-lite');
 check('oversized body refused', (await handle(req({body:{facts:{x:'a'.repeat(30000)}}, ip:'4.4.4.4', device:'bigbody12345678'}), env, fetchImpl)).status===413);
+cooldown.clear(); quota = {'gemini-3.8-flash':'hang'}; let t0 = Date.now();
+r = await handle(req({device:'hangdevice123456', ip:'5.5.5.5'}), {...env, MODEL_TIMEOUT_MS:'300'}, fetchImpl); j = await r.json();
+check('hanging model skipped after its timeout, next model answers', j.model==='gemini-3.6-flash' && Date.now()-t0 < 2000);
+calls = []; t0 = Date.now(); r = await handle(req({device:'hangdevice654321', ip:'6.6.6.6'}), {...env, MODEL_TIMEOUT_MS:'300'}, fetchImpl); j = await r.json();
+check('slow model goes last next time (no wait)', j.model==='gemini-3.6-flash' && calls[0].m==='gemini-3.6-flash' && Date.now()-t0 < 200);
 console.log(fail ? fail+' FAILED' : 'ALL PASS'); process.exit(fail?1:0);

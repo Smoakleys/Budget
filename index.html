@@ -1627,7 +1627,7 @@ async function ask(q){
 // The engine answers first (askLocal). Gemini only rewrites that answer and the facts into plain English, and it is
 // sent totals only: no transactions, merchants or loan names. Any number in Gemini's reply that isn't in the facts
 // means it did math or guessed, so the engine's own answer is shown instead. Free-tier prompts may be used by Google.
-const AI_URL = '';   // e.g. 'https://margin-ai.<you>.workers.dev'
+const AI_URL = 'https://margin-ai.bridgerhumphreys03.workers.dev';
 function deviceId(){ const k = KEY+'.device'; try{ let d = localStorage.getItem(k); if (!d){ d = (crypto.randomUUID?.() || uid()+uid()+uid()).replace(/-/g,''); localStorage.setItem(k, d); } return d; }catch(e){ return 'anon'+uid()+uid(); } }
 // Loan names ("Chase Sapphire") become their type ("Credit card"), numbered when there are two of a kind.
 function redact(t){ let out = String(t); const seen = {};
@@ -1649,7 +1649,7 @@ async function askGemini(q){
   const local = askLocal(q), facts = aiFacts();
   const off = why => ({...local, text: why ? `${why}\n\n${local.text}` : local.text, src:'Offline'});
   try{
-    const ctl = new AbortController(), t = setTimeout(()=>ctl.abort(), 20000);
+    const ctl = new AbortController(), t = setTimeout(()=>ctl.abort(), 45000);
     const res = await fetch(AI_URL.replace(/\/$/,'') + '/ask', {method:'POST', headers:{'Content-Type':'application/json'}, signal:ctl.signal,
       body: JSON.stringify({question:redact(q), facts, engine:redact(local.text), device:deviceId()})});
     clearTimeout(t); const j = await res.json().catch(()=>({}));

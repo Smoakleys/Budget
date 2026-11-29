@@ -27,6 +27,8 @@ function over(key, limit){
 }
 
 let modelCache = {at: 0, list: []};
+export const cooldown = new Map();   // model -> time it may be tried again (after a timeout, 429 or 503)
+const MODEL_MS = 12000, TOTAL_MS = 28000, COOL_MS = 10 * 60 * 1000;
 // Picks free text models the key can use, best first: newest Flash, then Flash-Lite, then Gemma. GEMINI_MODEL pins one.
 export async function models(env, fetchImpl){
   if (env.GEMINI_MODEL) return env.GEMINI_MODEL.split(',').map(s => s.trim()).filter(Boolean);
@@ -66,19 +68,25 @@ export async function handle(req, env, fetchImpl = fetch){
 
   const user = `FACTS:\n${JSON.stringify(b.facts)}\n\n${b.engine ? `ENGINE_ANSWER:\n${String(b.engine).slice(0, 2000)}\n\n` : ''}QUESTION:\n${q}`;
   let list; try{ list = await models(env, fetchImpl); }catch(e){ return json({error: 'models', fallback: true}, 502, cors); }
-  for (const m of list){
+  // Models that recently hung or ran out go last, so a slow model costs at most one user one wait.
+  const t0 = Date.now(), order = [...list].sort((a, b) => ((cooldown.get(a) || 0) > t0) - ((cooldown.get(b) || 0) > t0));
+  for (const m of order){
+    if (Date.now() - t0 > TOTAL_MS - 4000) break;
     const gemma = m.startsWith('gemma');
     const body = {contents: [{role: 'user', parts: [{text: gemma ? SYSTEM + '\n\n' + user : user}]}],
       generationConfig: {temperature: 0.3, maxOutputTokens: 2048}};
     if (!gemma) body.systemInstruction = {parts: [{text: SYSTEM}]};
-    const r = await fetchImpl(`${API}/models/${m}:generateContent`, {method: 'POST',
-      headers: {'x-goog-api-key': env.GEMINI_API_KEY, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
-    if (r.status === 429 || r.status === 503 || r.status === 404) continue;   // this model's free quota is used up (or it's gone): try the next
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), Math.min(+env.MODEL_TIMEOUT_MS || MODEL_MS, TOTAL_MS - (Date.now() - t0)));
+    let r; try{ r = await fetchImpl(`${API}/models/${m}:generateContent`, {method: 'POST', signal: ctl.signal,
+      headers: {'x-goog-api-key': env.GEMINI_API_KEY, 'Content-Type': 'application/json'}, body: JSON.stringify(body)}); }
+    catch(e){ cooldown.set(m, Date.now() + COOL_MS); continue; }   // too slow: try the next model
+    finally{ clearTimeout(timer); }
+    if (r.status === 429 || r.status === 503 || r.status === 404 || r.status >= 520){ cooldown.set(m, Date.now() + COOL_MS); continue; }   // out of free quota, overloaded or gone: next
     if (!r.ok) return json({error: 'upstream ' + r.status, fallback: true}, 502, cors);
     const j = await r.json(), c = j.candidates?.[0];
     const text = (c?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('').trim();
     if (!text || c.finishReason === 'SAFETY') continue;
-    return json({text, model: m}, 200, cors);
+    cooldown.delete(m); return json({text, model: m}, 200, cors);
   }
   return json({error: 'quota', fallback: true, message: 'The free AI is out of answers for today. Here is the offline answer.'}, 429, cors);
 }

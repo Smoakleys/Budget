@@ -6,7 +6,7 @@ import { createRequire } from 'module'; const { chromium } = createRequire(impor
 import fs from 'fs'; import path from 'path'; import { fileURLToPath } from 'url';
 import { handle } from '../worker/worker.js';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const html = fs.readFileSync(path.join(root,'index.html'),'utf8').replace("const AI_URL = '';","const AI_URL = 'https://ai.test';");
+const html = fs.readFileSync(path.join(root,'index.html'),'utf8').replace(/const AI_URL = '[^']*';/,"const AI_URL = 'https://ai.test';");
 let reply = '', status = 200, sent = null;
 const fetchImpl = async (url, init={}) => {
   if (url.includes('/models?')) return Response.json({models:[{name:'models/gemini-3.8-flash', supportedGenerationMethods:['generateContent']}]});
