@@ -2172,7 +2172,16 @@ function applyTheme(){ const t = getTheme(); if (t==='system') document.document
 applyTheme();
 
 if (navigator.storage?.persist) navigator.storage.persist().catch(()=>{});
-if ('serviceWorker' in navigator && location.protocol==='https:' && /github\.io$/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(()=>{});
+// Updates: check for a new version whenever the app comes back to the screen. When one has taken over, reload at a
+// safe moment (no sheet or setup open), since everything is already saved. Nothing in storage is touched.
+if ('serviceWorker' in navigator && location.protocol==='https:' && /github\.io$/.test(location.hostname)){
+  const hadSW = !!navigator.serviceWorker.controller; let pending = false;
+  const safeReload = () => { if (pending && document.visibilityState==='visible' && !sheet.classList.contains('open') && onb.hidden && authEl.hidden) location.reload(); };
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState==='visible'){ reg.update().catch(()=>{}); safeReload(); } });
+  }).catch(()=>{});
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!hadSW) return; pending = true; safeReload(); });
+}
 render(); if (loadNote) setTimeout(()=>toast(loadNote), 600);
 (async () => {
   if (Sync.on() && !(await Sync.init()) && !localOnly()) return showAuth('signup');

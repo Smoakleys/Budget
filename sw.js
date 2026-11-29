@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Bump VERSION on every release so phones pick up the update.
-const VERSION = 'margin-v6';
+const VERSION = 'margin-v7';
 const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icons/apple-touch-icon.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -13,7 +13,8 @@ self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
   if (req.mode === 'navigate') {
-    e.respondWith(fetch(req).then(res => { const copy = res.clone(); caches.open(VERSION).then(c => c.put('index.html', copy)); return res; })
+    // no-store skips the browser's HTTP cache (GitHub Pages sends max-age=600), so a reopen gets the latest page.
+    e.respondWith(fetch(req.url, {cache: 'no-store', credentials: 'same-origin'}).then(res => { const copy = res.clone(); caches.open(VERSION).then(c => c.put('index.html', copy)); return res; })
       .catch(() => caches.match('index.html')));
     return;
   }
