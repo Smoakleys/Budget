@@ -19,7 +19,11 @@ Rules:
 - Be brief: 2 to 5 short sentences, or a short list. Use **bold** for the single most important number. No headings, no disclaimers.
 - You are not a licensed advisor; don't mention it unless asked about investing or taxes.`;
 
+// Nothing is stored or logged: no console output, no KV, no cache. The only state is this in-memory hourly counter,
+// keyed by a SHA-256 hash of the device id / IP (never the raw values), which disappears when the isolate does.
+// Also turn off Workers Logs (Worker -> Settings -> Observability) so Cloudflare doesn't keep request records.
 const hits = new Map();   // best-effort per-isolate counter; the Rate Limiting binding (RATE_LIMITER) is used when present
+const hash = async t => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join('');
 function over(key, limit){
   const hour = Math.floor(Date.now() / 3.6e6), k = key + ':' + hour, n = (hits.get(k) || 0) + 1; hits.set(k, n);
   if (hits.size > 5000) for (const x of hits.keys()) if (!x.endsWith(':' + hour)) hits.delete(x);
@@ -44,7 +48,7 @@ export async function models(env, fetchImpl){
   return modelCache.list;
 }
 
-const json = (obj, status, cors) => new Response(JSON.stringify(obj), {status, headers: {...cors, 'Content-Type': 'application/json'}});
+const json = (obj, status, cors) => new Response(JSON.stringify(obj), {status, headers: {...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store'}});
 
 export async function handle(req, env, fetchImpl = fetch){
   const origin = req.headers.get('Origin') || '';
@@ -63,7 +67,7 @@ export async function handle(req, env, fetchImpl = fetch){
 
   const ip = req.headers.get('CF-Connecting-IP') || 'ip';
   const limited = async (key, n) => env.RATE_LIMITER ? !(await env.RATE_LIMITER.limit({key})).success : over(key, n);
-  if (await limited('d:' + device, +env.PER_DEVICE_PER_HOUR || 20) || await limited('i:' + ip, +env.PER_IP_PER_HOUR || 60))
+  if (await limited('d:' + await hash(device), +env.PER_DEVICE_PER_HOUR || 20) || await limited('i:' + await hash(ip), +env.PER_IP_PER_HOUR || 60))
     return json({error: 'limit', fallback: true, message: "You've asked a lot this hour. Here's the offline answer."}, 429, cors);
 
   const user = `FACTS:\n${JSON.stringify(b.facts)}\n\n${b.engine ? `ENGINE_ANSWER:\n${String(b.engine).slice(0, 2000)}\n\n` : ''}QUESTION:\n${q}`;

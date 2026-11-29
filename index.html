@@ -1629,9 +1629,10 @@ async function ask(q){
 // means it did math or guessed, so the engine's own answer is shown instead. Free-tier prompts may be used by Google.
 const AI_URL = 'https://margin-ai.bridgerhumphreys03.workers.dev';
 function deviceId(){ const k = KEY+'.device'; try{ let d = localStorage.getItem(k); if (!d){ d = (crypto.randomUUID?.() || uid()+uid()+uid()).replace(/-/g,''); localStorage.setItem(k, d); } return d; }catch(e){ return 'anon'+uid()+uid(); } }
-// Loan names ("Chase Sapphire") become their type ("Credit card"), numbered when there are two of a kind.
+// Loan names ("Chase Sapphire") become their type ("Credit card"), numbered when there are two of a kind; custom category names become "Custom category N".
 function redact(t){ let out = String(t); const seen = {};
-  S.loans.map(l=>{ const ty = LOAN_TYPE[l.type].name; seen[ty] = (seen[ty]||0) + 1; return [l.name, seen[ty] > 1 ? `${ty} ${seen[ty]}` : ty]; })
+  [...S.loans.map(l=>{ const ty = LOAN_TYPE[l.type].name; seen[ty] = (seen[ty]||0) + 1; return [l.name, seen[ty] > 1 ? `${ty} ${seen[ty]}` : ty]; }),
+   ...S.custom.map((c,i)=>[c.name, `Custom category ${i+1}`])]
     .filter(([n])=>n && n.length > 1).sort((x,y)=>y[0].length-x[0].length)
     .forEach(([n, ty])=>{ out = out.split(n).join(ty); });
   return out; }
@@ -1664,7 +1665,7 @@ function openAiSettings(){
     <div class="flabel">Claude API key</div><input class="field" id="aikey" type="password" placeholder="sk-ant-…" value="${esc(c.key||'')}" autocomplete="off" spellcheck="false">
     <p class="foot" style="margin-top:-6px">Create one at console.anthropic.com → API keys. Typical questions cost a few cents. Receipt scans use the same key.</p>
     <button class="btn" data-act="saveai">Save</button>${c.key?'<button class="btn danger" data-act="clearai">Remove key</button>':''}
-    <p class="foot">${AI_URL?"Without a key, Copilot uses Margin's free AI: it's sent your totals (never transactions, stores or loan names), only explains numbers Margin already calculated, and may be used by Google to improve its models. When it's busy you get the offline answer.":'Without a key, Copilot answers common questions offline'}. Receipts are read on this iPhone.</p>`, {focus:c.key?null:'#aikey'});
+    <p class="foot">${AI_URL?"Without a key, Copilot uses Margin's free AI (Google Gemini). It's sent your question and your totals, never transactions, stores, loan names or your own category names, and it only explains numbers Margin already calculated. Margin's server doesn't save or log anything, and chats aren't saved on this phone. Google may keep and review free-tier prompts to improve its products, so don't type personal details into a question. When it's busy you get the offline answer.":'Without a key, Copilot answers common questions offline'}. Receipts are read on this iPhone.</p>`, {focus:c.key?null:'#aikey'});
 }
 
 // ---------- Receipt scanner ----------
