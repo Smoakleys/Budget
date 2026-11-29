@@ -1,0 +1,4 @@
+# The claude function checks the user's session itself (handler.js), so the gateway check is off.
+# That also lets the browser's CORS preflight through.
+[functions.claude]
+verify_jwt = false

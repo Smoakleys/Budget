@@ -1432,7 +1432,7 @@ function openSettings(){
       <button class="row tap" style="background:none" data-act="editincome"><div class="meta"><div class="t">Take-home pay</div><div class="s num">${S.income.monthly?`${fmt(S.income.monthly,1)} a month · ${FREQ[S.income.freq][1]}`:'Not set'}</div></div>${chevSvg()}</button>
       <button class="row tap" style="background:none;border-top:1px solid var(--line)" data-act="editcash"><div class="meta"><div class="t">Balances</div><div class="s num">${S.cash?`${fmt(cashNow(),1)} checking${S.saved?` · ${fmt(savedNow(),1)} savings`:''}`:'Not set'}</div></div>${chevSvg()}</button>
       <button class="row tap" style="background:none;border-top:1px solid var(--line)" data-act="managecats"><div class="meta"><div class="t">Categories</div><div class="s">${Object.keys(S.cats).length} in your budget</div></div>${chevSvg()}</button>
-      <button class="row tap" style="background:none;border-top:1px solid var(--line)" data-act="aisettings"><div class="meta"><div class="t">Copilot</div><div class="s">${aiCfg().key?'Claude API key added':'Offline answers · add a Claude API key'}</div></div>${chevSvg()}</button>
+      <button class="row tap" style="background:none;border-top:1px solid var(--line)" data-act="aisettings"><div class="meta"><div class="t">Copilot</div><div class="s">${aiMode()==='key'?'Your Claude API key':aiMode()==='account'?'Claude · included with your account':AI_PROXY?'Offline answers · sign in for Claude':'Offline answers · add a Claude API key'}</div></div>${chevSvg()}</button>
     </div>
     ${Sync.on()?`<div class="group" style="box-shadow:none;background:var(--surface-2);flex:none"><button class="row tap" style="background:none" data-act="${Sync.user?'account':'authopen'}"><div class="meta"><div class="t">${Sync.user?'Account':'Create an account'}</div><div class="s">${Sync.user?`${esc(Sync.user.email)} · ${Sync.dirty?'waiting to sync':'synced'}`:'Keep your budget safe and synced across devices'}</div></div>${chevSvg()}</button></div>`:''}
     <div class="flabel">Appearance</div><div class="seg">${['system','light','dark'].map(t=>`<button data-act="theme" data-t="${t}" aria-pressed="${theme===t}">${{system:'Automatic',light:'Light',dark:'Dark'}[t]}</button>`).join('')}</div>
@@ -1480,7 +1480,22 @@ const AIK = KEY+'.ai';
 const aiCfg = () => { try{ return JSON.parse(localStorage.getItem(AIK))||{}; }catch(e){ return {}; } };
 const setAi = c => { try{ localStorage.setItem(AIK, JSON.stringify(c)); }catch(e){} };
 let claudeClient = null;
-async function claude(){ if (!claudeClient || claudeClient.apiKey!==aiCfg().key){ const {default: Anthropic} = await import(SDK_URL); claudeClient = new Anthropic({apiKey: aiCfg().key, dangerouslyAllowBrowser: true}); } return claudeClient; }
+// Two ways to reach Claude: the user's own key (sent straight to Anthropic), or, when signed in, the app's proxy
+// (supabase/functions/claude), which holds the owner's key server-side and authenticates with the user's session.
+const aiMode = () => aiCfg().key ? 'key' : (AI_PROXY && Sync.user) ? 'account' : null;
+const aiOn = () => !!aiMode();
+let claudeAuth = '';
+async function claude(){
+  const {default: Anthropic} = await import(SDK_URL);
+  if (aiMode()==='key'){ if (claudeAuth!=='key:'+aiCfg().key){ claudeAuth = 'key:'+aiCfg().key; claudeClient = new Anthropic({apiKey: aiCfg().key, dangerouslyAllowBrowser: true}); } return claudeClient; }
+  const {data:{session}} = await (await Sync.client()).auth.getSession();   // refreshed by supabase-js as needed
+  if (!session) throw Object.assign(new Error('Sign in to use Copilot.'), {status:401});
+  if (claudeAuth!=='jwt:'+session.access_token){ claudeAuth = 'jwt:'+session.access_token; claudeClient = new Anthropic({baseURL: AI_PROXY, authToken: session.access_token, dangerouslyAllowBrowser: true}); }
+  return claudeClient;
+}
+const aiErr = e => { const st = e?.status, m = e?.apiMessage || e?.error?.error?.message || '';
+  return st===401 ? (aiMode()==='key' ? 'Claude rejected the API key. Check it in Settings → Copilot.' : 'Your session expired. Sign in again in Settings.')
+    : st===429 ? (/^(Daily|Monthly)/.test(m) ? m : 'Claude is busy. Try again in a minute.') : st ? `Claude returned an error (${st}).` : "Couldn't reach Claude. You may be offline."; };
 const MODEL = 'claude-opus-5-5';
 const $d = c => Math.round(c||0)/100;
 function finSnapshot(){
@@ -1604,7 +1619,7 @@ function openCopilot(q){
   drawChat(); if (q) ask(q);
 }
 function drawChat(){
-  const el = sheet.querySelector('#chat'); if (!el) return; const key = !!aiCfg().key;
+  const el = sheet.querySelector('#chat'); if (!el) return; const key = aiOn();
   el.innerHTML = (chat.length ? '' : `<div class="ai-intro"><span class="first-ico">${svg(AI_ICON,1.9)}</span><div><b style="font-size:17px">Ask anything about your money.</b><p class="foot" style="padding:0;margin-top:4px">I see your plan, paychecks, debts and forecast, and I run what-ifs on the same numbers you see.${key?'':' <b>Offline mode:</b> I answer these from your numbers. Add a Claude API key in Settings for open-ended questions.'}</p></div>
     ${COPILOT_Q.map(x=>`<button class="chip plain" data-act="askchip" data-q="${esc(x)}">${esc(x)}</button>`).join('')}</div>`)
     + chat.map(m=>`<div class="msg ${m.role}">${m.role==='me'?esc(m.text):mdLite(m.text)}${m.scn?`<button class="mini" data-act="openscn" data-i="${chat.indexOf(m)}">Open in simulator</button>`:''}${m.src?`<span class="src">${m.src}</span>`:''}</div>`).join('')
@@ -1614,20 +1629,21 @@ function drawChat(){
 async function ask(q){
   q = q.trim(); if (!q || busy) return; chat.push({role:'me', text:q}); busy = true; drawChat();
   let r;
-  if (aiCfg().key){ try{ r = await askClaude(q); }
-    catch(e){ apiHist = apiHist.filter((m,i)=>i < apiHist.length-1 || m.role!=='user'); const st = e?.status;
-      const why = st===401 ? 'Claude rejected the API key. Check it in Settings → Copilot.' : st===429 ? 'Claude is rate-limiting this key. Try again in a minute.' : st ? `Claude returned an error (${st}).` : "Couldn't reach Claude. You may be offline.";
+  if (aiOn()){ try{ r = await askClaude(q); }
+    catch(e){ apiHist = apiHist.filter((m,i)=>i < apiHist.length-1 || m.role!=='user'); const why = aiErr(e);
       r = askLocal(q); r.text = `${why} Here's the offline answer:\n\n${r.text}`; r.src = 'Offline'; } }
   else { await new Promise(res=>setTimeout(res, 450)); r = askLocal(q); r.src = 'Offline answer'; }
   busy = false; chat.push({role:'ai', ...r}); drawChat();
 }
 function openAiSettings(){
-  const c = aiCfg();
-  openSheet('Copilot', `<div class="note"><b>How it works.</b> Copilot sends your question and a summary of your budget, paychecks, debts and forecast straight from this phone to Anthropic's Claude API. No other server sees it. Your key is stored only on this device and is never exported.</div>
-    <div class="flabel">Claude API key</div><input class="field" id="aikey" type="password" placeholder="sk-ant-…" value="${esc(c.key||'')}" autocomplete="off" spellcheck="false">
-    <p class="foot" style="margin-top:-6px">Create one at console.anthropic.com → API keys. Typical questions cost a few cents. Receipt scans use the same key.</p>
-    <button class="btn" data-act="saveai">Save</button>${c.key?'<button class="btn danger" data-act="clearai">Remove key</button>':''}
-    <p class="foot">Without a key, Copilot answers common questions offline and receipts are read on this iPhone instead.</p>`, {focus:c.key?null:'#aikey'});
+  const c = aiCfg(), acct = !!AI_PROXY, signed = acct && Sync.user;
+  const keyForm = `<div class="flabel">${acct?'Or use your own Claude API key':'Claude API key'}</div><input class="field" id="aikey" type="password" placeholder="sk-ant-…" value="${esc(c.key||'')}" autocomplete="off" spellcheck="false">
+    <p class="foot" style="margin-top:-6px">Create one at console.anthropic.com → API keys. It's stored only on this phone, never synced or exported, and calls go straight to Anthropic.</p>
+    <button class="btn ${acct?'ghost':''}" data-act="saveai">Save key</button>${c.key?'<button class="btn danger" data-act="clearai">Remove key</button>':''}`;
+  openSheet('Copilot', (acct ? `<div class="note"><b>${signed?'Claude is on.':'Sign in to turn on Claude.'}</b> Copilot sends your question and a summary of your budget, paychecks, debts and forecast to Anthropic's Claude through Margin's server${signed?'':' once you sign in'}. Nothing is stored there. Receipt scans work the same way.</div>`
+      + (signed ? '' : `<button class="btn" data-act="authopen">Sign in or create an account</button>`)
+      : `<div class="note"><b>How it works.</b> Copilot sends your question and a summary of your budget, paychecks, debts and forecast straight from this phone to Anthropic's Claude API. No other server sees it.</div>`)
+    + keyForm + `<p class="foot">Without Claude, Copilot answers common questions offline and receipts are read on this iPhone.</p>`, {focus: acct||c.key ? null : '#aikey'});
 }
 
 // ---------- Receipt scanner ----------
@@ -1635,9 +1651,9 @@ function openAiSettings(){
 // phone with Tesseract and a parser finds the total and date. Either way you review before anything is saved.
 let rc = null, rcInput = null;
 function startScan(){
-  if (PREVIEW && !aiCfg().key) return openSheet('Scan a receipt', `<div class="note">Photograph a paper receipt. Margin reads the store, date and total, sorts the items into categories and lets you check everything before it's saved.</div>
+  if (PREVIEW && !aiOn()) return openSheet('Scan a receipt', `<div class="note">Photograph a paper receipt. Margin reads the store, date and total, sorts the items into categories and lets you check everything before it's saved.</div>
     <button class="btn" data-act="scanpick">Take a photo or choose one</button><button class="btn ghost" data-act="scansample">Try a sample receipt</button>
-    <p class="foot">${aiCfg().key?'Read by Claude with your API key.':'Read on this iPhone. Add a Claude API key in Settings for item-level categories.'}</p>`, {cancel:'Back', onClose:null});
+    <p class="foot">${aiOn()?'Read by Claude.':'Read on this iPhone. Turn on Claude in Settings → Copilot for item-level categories.'}</p>`, {cancel:'Back', onClose:null});
   pickReceipt();
 }
 function pickReceipt(){
@@ -1651,11 +1667,12 @@ function downscale(file, max=1568){ return new Promise((res, rej)=>{ const img =
   img.onerror = () => rej(new Error("That file isn't an image Safari can read.")); img.src = u; }); }
 async function readReceipt(file){
   let url; try{ url = await downscale(file); }catch(e){ toast(e.message); return; }
-  const key = !!aiCfg().key;
+  const key = aiOn();
   openSheet('Reading receipt', `<img class="rc-img" src="${url}" alt="Receipt"><div class="scanbar"><i></i></div><p class="foot" id="rcstatus" style="text-align:center">${key?'Claude is reading it…':'Reading it on this iPhone… the first scan downloads the reader (about 5 MB).'}</p>`);
-  try{ const r = key ? await claudeReceipt(url) : await ocrReceipt(url); reviewReceipt(r, url); }
+  try{ let r; if (key){ try{ r = await claudeReceipt(url); }catch(e){ if (e.status===429 || !e.status){ const st = sheet.querySelector('#rcstatus'); if (st) st.textContent = 'Reading it on this iPhone instead…'; r = await ocrReceipt(url); } else throw e; } }
+    else r = await ocrReceipt(url); reviewReceipt(r, url); }
   catch(e){ const st = sheet.querySelector('#rcstatus'); if (!st) return; sheet.querySelector('.scanbar')?.remove();
-    st.innerHTML = `<b class="danger-t">Couldn't read this receipt.</b> ${esc(e.status===401?'Claude rejected your API key.':e.message||'')}<br>Try a flatter, brighter photo, or enter it by hand.`;
+    st.innerHTML = `<b class="danger-t">Couldn't read this receipt.</b> ${esc(e.status ? aiErr(e) : e.message||'')}<br>Try a flatter, brighter photo, or enter it by hand.`;
     st.insertAdjacentHTML('afterend', `<button class="btn" data-act="scanpick">Try another photo</button><button class="btn ghost" data-act="add">Enter by hand</button>`); }
 }
 const rcCats = () => [...new Set([...flexCats(), ...billCats().filter(c=>!c.loan), ...goalCats()].map(c=>c.id).concat(['groceries','restaurants','general','personal_care','home_goods','pharmacy','clothing','electronics','misc']))];
@@ -1747,6 +1764,7 @@ const onb = document.getElementById('onb');
 // limits each account to its own row. The whole budget syncs as one document, newest copy wins.
 // The Claude API key, theme and setup draft are device settings and never sync.
 const SYNC_URL = '', SYNC_KEY = '';
+const AI_PROXY = SYNC_URL ? SYNC_URL.replace(/\/$/,'') + '/functions/v1/claude' : '';
 const SB_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0/+esm';
 const LOCAL_ONLY = KEY+'.localonly';
 const Sync = {
