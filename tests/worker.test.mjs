@@ -1,5 +1,5 @@
 // Unit test for the free AI worker (worker/worker.js) with Google mocked. Run: node tests/worker.test.mjs
-import { handle, cooldown } from '../worker/worker.js';
+import { handle, cooldown, thinking } from '../worker/worker.js';
 const ORIGIN = 'https://smoakleys.github.io';
 let quota = {}, calls = [];
 const MODELS = ['gemini-3.8-flash','gemini-3.6-flash','gemini-3.8-flash-lite','gemini-3.8-flash-preview-09','gemma-4-27b-it','gemini-3.8-flash-image','text-embedding-9','gemini-4-argon'];
@@ -8,6 +8,7 @@ const fetchImpl = async (url, init={}) => {
   if (url.includes('/models?')) return Response.json({models: MODELS.map(n=>({name:'models/'+n, supportedGenerationMethods: n.includes('embed')?['embedContent']:['generateContent']}))});
   const m = url.match(/models\/([^:]+):generateContent/)[1], body = JSON.parse(init.body); calls.push({m, body});
   if (quota[m]===0) return new Response('{"error":{"code":429}}', {status:429});
+  if (quota[m]==='nothink' && body.generationConfig.thinkingConfig) return new Response('{"error":{"code":400}}', {status:400});
   if (quota[m]==='hang') return new Promise((_, rej)=>init.signal.addEventListener('abort', ()=>rej(new Error('aborted'))));
   return Response.json({candidates:[{finishReason:'STOP', content:{parts:[{text:'thinking...', thought:true}, {text:`From ${m}: you can spend **$42**.`}]}}]});
 };
@@ -42,4 +43,14 @@ r = await handle(req({device:'hangdevice123456', ip:'5.5.5.5'}), {...env, MODEL_
 check('hanging model skipped after its timeout, next model answers', j.model==='gemini-3.6-flash' && Date.now()-t0 < 2000);
 calls = []; t0 = Date.now(); r = await handle(req({device:'hangdevice654321', ip:'6.6.6.6'}), {...env, MODEL_TIMEOUT_MS:'300'}, fetchImpl); j = await r.json();
 check('slow model goes last next time (no wait)', j.model==='gemini-3.6-flash' && calls[0].m==='gemini-3.6-flash' && Date.now()-t0 < 200);
+cooldown.clear(); calls = []; quota = {};
+r = await handle(req({device:'thinkdevice12345', ip:'7.7.7.7'}), env, fetchImpl); j = await r.json();
+check('thinking turned down on Gemini 3+ Flash, not sent to Gemma', calls[0].body.generationConfig.thinkingConfig?.thinkingLevel==='minimal');
+check('Gemini 2.5 gets thinkingBudget 0, Gemma gets none', JSON.stringify(thinking('gemini-2.5-flash'))==='{"thinkingBudget":0}' && thinking('gemma-4-27b-it')===null);
+cooldown.clear(); calls = []; quota = {'gemini-3.8-flash':'nothink'};
+r = await handle(req({device:'thinkdevice54321', ip:'8.8.8.8'}), env, fetchImpl); j = await r.json();
+check('model that rejects the thinking setting is retried without it', j.model==='gemini-3.8-flash' && calls.length===2 && !calls[1].body.generationConfig.thinkingConfig);
+cooldown.clear(); quota = {'gemini-3.8-flash':'hang','gemini-3.6-flash':0,'gemini-3.8-flash-lite':0,'gemma-4-27b-it':0};
+r = await handle(req({device:'diagdevice123456', ip:'9.9.9.9'}), {...env, MODEL_TIMEOUT_MS:'200'}, fetchImpl); j = await r.json();
+check('failure says what each model did', r.status===429 && JSON.stringify(j.tried)==='[["gemini-3.8-flash","timeout"],["gemini-3.6-flash",429],["gemini-3.8-flash-lite",429],["gemma-4-27b-it",429]]');
 console.log(fail ? fail+' FAILED' : 'ALL PASS'); process.exit(fail?1:0);
