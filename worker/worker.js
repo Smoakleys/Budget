@@ -32,7 +32,7 @@ function over(key, limit){
 
 let modelCache = {at: 0, list: []};
 export const cooldown = new Map();   // model -> time it may be tried again (after a timeout, 429 or 503)
-const MODEL_MS = 12000, TOTAL_MS = 28000, COOL_MS = 10 * 60 * 1000;
+const MODEL_MS = 9000, TOTAL_MS = 28000, COOL_MS = 10 * 60 * 1000;
 // Picks free text models the key can use, best first: newest Flash, then Flash-Lite, then Gemma. GEMINI_MODEL pins one.
 export async function models(env, fetchImpl){
   if (env.GEMINI_MODEL) return env.GEMINI_MODEL.split(',').map(s => s.trim()).filter(Boolean);
@@ -47,6 +47,9 @@ export async function models(env, fetchImpl){
   modelCache = {at: Date.now(), list: list.slice(0, 5)};
   return modelCache.list;
 }
+
+// Gemini 2.5 takes a thinking budget (0 = off); Gemini 3 and later take a level, where 'minimal' is the lowest.
+export const thinking = m => /^gemma/.test(m) ? null : /^gemini-2\./.test(m) ? {thinkingBudget: 0} : {thinkingLevel: 'minimal'};
 
 const json = (obj, status, cors) => new Response(JSON.stringify(obj), {status, headers: {...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store'}});
 
@@ -74,25 +77,37 @@ export async function handle(req, env, fetchImpl = fetch){
   let list; try{ list = await models(env, fetchImpl); }catch(e){ return json({error: 'models', fallback: true}, 502, cors); }
   // Models that recently hung or ran out go last, so a slow model costs at most one user one wait.
   const t0 = Date.now(), order = [...list].sort((a, b) => ((cooldown.get(a) || 0) > t0) - ((cooldown.get(b) || 0) > t0));
+  // tried lists each model and what happened (status code or 'timeout'), so a failure can be diagnosed with one request.
+  const tried = [];
   for (const m of order){
     if (Date.now() - t0 > TOTAL_MS - 4000) break;
     const gemma = m.startsWith('gemma');
     const body = {contents: [{role: 'user', parts: [{text: gemma ? SYSTEM + '\n\n' + user : user}]}],
       generationConfig: {temperature: 0.3, maxOutputTokens: 2048}};
     if (!gemma) body.systemInstruction = {parts: [{text: SYSTEM}]};
-    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), Math.min(+env.MODEL_TIMEOUT_MS || MODEL_MS, TOTAL_MS - (Date.now() - t0)));
-    let r; try{ r = await fetchImpl(`${API}/models/${m}:generateContent`, {method: 'POST', signal: ctl.signal,
-      headers: {'x-goog-api-key': env.GEMINI_API_KEY, 'Content-Type': 'application/json'}, body: JSON.stringify(body)}); }
-    catch(e){ cooldown.set(m, Date.now() + COOL_MS); continue; }   // too slow: try the next model
-    finally{ clearTimeout(timer); }
+    // Newer Flash models think before answering by default, which can take longer than the timeout on the free tier.
+    // These answers only rephrase the app's numbers, so thinking is turned down. A model that rejects it is retried without.
+    const think = thinking(m); if (think) body.generationConfig.thinkingConfig = think;
+    let r = await call(m, body);
+    if (r && r.status === 400 && think){ delete body.generationConfig.thinkingConfig; r = await call(m, body); }
+    tried.push([m, r ? r.status : 'timeout']);
+    if (!r){ cooldown.set(m, Date.now() + COOL_MS); continue; }   // too slow: try the next model
     if (r.status === 429 || r.status === 503 || r.status === 404 || r.status >= 520){ cooldown.set(m, Date.now() + COOL_MS); continue; }   // out of free quota, overloaded or gone: next
-    if (!r.ok) return json({error: 'upstream ' + r.status, fallback: true}, 502, cors);
+    if (!r.ok) return json({error: 'upstream ' + r.status, fallback: true, tried}, 502, cors);
     const j = await r.json(), c = j.candidates?.[0];
     const text = (c?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('').trim();
-    if (!text || c.finishReason === 'SAFETY') continue;
+    if (!text || c.finishReason === 'SAFETY'){ tried[tried.length - 1][1] = 'empty'; continue; }
     cooldown.delete(m); return json({text, model: m}, 200, cors);
   }
-  return json({error: 'quota', fallback: true, message: 'The free AI is out of answers for today. Here is the offline answer.'}, 429, cors);
+  return json({error: 'quota', fallback: true, tried, message: 'The free AI is out of answers for today. Here is the offline answer.'}, 429, cors);
+
+  async function call(m, body){
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), Math.max(1, Math.min(+env.MODEL_TIMEOUT_MS || MODEL_MS, TOTAL_MS - (Date.now() - t0))));
+    try{ return await fetchImpl(`${API}/models/${m}:generateContent`, {method: 'POST', signal: ctl.signal,
+      headers: {'x-goog-api-key': env.GEMINI_API_KEY, 'Content-Type': 'application/json'}, body: JSON.stringify(body)}); }
+    catch(e){ return null; }
+    finally{ clearTimeout(timer); }
+  }
 }
 
 export default { fetch: (req, env) => handle(req, env) };
