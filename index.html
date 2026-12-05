@@ -1432,7 +1432,7 @@ function openSettings(){
       <button class="row tap" style="background:none" data-act="editincome"><div class="meta"><div class="t">Take-home pay</div><div class="s num">${S.income.monthly?`${fmt(S.income.monthly,1)} a month · ${FREQ[S.income.freq][1]}`:'Not set'}</div></div>${chevSvg()}</button>
       <button class="row tap" style="background:none;border-top:1px solid var(--line)" data-act="editcash"><div class="meta"><div class="t">Balances</div><div class="s num">${S.cash?`${fmt(cashNow(),1)} checking${S.saved?` · ${fmt(savedNow(),1)} savings`:''}`:'Not set'}</div></div>${chevSvg()}</button>
       <button class="row tap" style="background:none;border-top:1px solid var(--line)" data-act="managecats"><div class="meta"><div class="t">Categories</div><div class="s">${Object.keys(S.cats).length} in your budget</div></div>${chevSvg()}</button>
-      <button class="row tap" style="background:none;border-top:1px solid var(--line)" data-act="aisettings"><div class="meta"><div class="t">Copilot</div><div class="s">${aiCfg().key?'Claude API key added':AI_URL?'Free AI on · or add a Claude API key':'Offline answers · add a Claude API key'}</div></div>${chevSvg()}</button>
+      <button class="row tap" style="background:none;border-top:1px solid var(--line)" data-act="aisettings"><div class="meta"><div class="t">Copilot</div><div class="s">${aiCfg().key?'Claude API key added':AI_URL?'Free AI on':'Offline answers · add a Claude API key'}</div></div>${chevSvg()}</button>
     </div>
     ${Sync.on()?`<div class="group" style="box-shadow:none;background:var(--surface-2);flex:none"><button class="row tap" style="background:none" data-act="${Sync.user?'account':'authopen'}"><div class="meta"><div class="t">${Sync.user?'Account':'Create an account'}</div><div class="s">${Sync.user?`${esc(Sync.user.email)} · ${Sync.dirty?'waiting to sync':'synced'}`:'Keep your budget safe and synced across devices'}</div></div>${chevSvg()}</button></div>`:''}
     <div class="flabel">Appearance</div><div class="seg">${['system','light','dark'].map(t=>`<button data-act="theme" data-t="${t}" aria-pressed="${theme===t}">${{system:'Automatic',light:'Light',dark:'Dark'}[t]}</button>`).join('')}</div>
@@ -1444,7 +1444,7 @@ function openSettings(){
       <button class="row tap" style="background:none;border-top:1px solid var(--line)" data-act="restart"><div class="meta"><div class="t">Run setup again</div><div class="s">Keeps your transactions</div></div></button>
       <button class="row tap" style="background:none;border-top:1px solid var(--line)" data-act="erase"><div class="meta"><div class="t danger-t">Erase everything</div><div class="s">Transactions, budgets and loans on this device</div></div></button>
     </div>
-    <p class="foot" style="text-align:center">${Sync.user?'Your budget is stored on this device and synced to your account. ':'Margin keeps everything on this device. '}Copilot questions and receipt photos go to Claude only with your own key, which never leaves this phone.</p>`, {cancel:'Close'});
+    <p class="foot" style="text-align:center">${Sync.user?'Your budget is stored on this device and synced to your account. ':'Margin keeps everything on this device. '}${AI_URL?'Copilot sends only your question and totals to the free AI, never transactions or names. Receipts are read on this iPhone.':'Copilot questions and receipt photos go to Claude only with your own key, which never leaves this phone.'}</p>`, {cancel:'Close'});
 }
 
 // Balances
@@ -1589,7 +1589,7 @@ function askLocal(q){
     return {text: a.length ? `Here's what matters most right now:\n\n${a.map(x=>`- **${x.title}.** ${x.body}`).join('\n')}` : "You're caught up. Bills are paid, budgets are on pace and every dollar has a job."};
   }
   const st = safeToSpend();
-  return {text:`${st?`You can safely spend **${fmt(st.amt)}** until payday ${relDay(st.next)}, about ${fmt(st.perDay)} a day.`:''} ${S.loans.length?`You're on track to be debt-free in ${simulate(S.loans,S.debtPlan.extra,S.debtPlan.strategy).months!=null?monthLabel(simulate(S.loans,S.debtPlan.extra,S.debtPlan.strategy).months):'—'}.`:''}\n\nOffline, I can answer the suggested questions. Add a Claude API key in Settings → Copilot to ask anything.`};
+  return {text:`${st?`You can safely spend **${fmt(st.amt)}** until payday ${relDay(st.next)}, about ${fmt(st.perDay)} a day.`:''} ${S.loans.length?`You're on track to be debt-free in ${simulate(S.loans,S.debtPlan.extra,S.debtPlan.strategy).months!=null?monthLabel(simulate(S.loans,S.debtPlan.extra,S.debtPlan.strategy).months):'—'}.`:''}\n\n${AI_URL?'':'Offline, I can answer the suggested questions. Add a Claude API key in Settings → Copilot to ask anything.'}`};
 }
 const COPILOT_Q = ['Can I afford a $40/month subscription?', 'How do I get out of debt faster?', 'Where am I overspending?', 'What if I lost my job for 3 months?', 'What should I focus on this week?'];
 function mdLite(t){
@@ -1646,6 +1646,7 @@ function groundedIn(reply, ...sources){
   const have = sources.flatMap(nums), yr = now.getFullYear();
   return nums(reply).every(n=>{ const a = Math.abs(n); return a <= 31 || (a >= yr-1 && a <= yr+60) || have.some(h=>Math.abs(Math.abs(h)-a) < 0.51 || Math.round(Math.abs(h))===Math.round(a)); });
 }
+const BUSY = "The free AI couldn't answer just now. Here's Margin's own answer; try again in a minute.";
 async function askGemini(q){
   const local = askLocal(q), facts = aiFacts();
   const off = why => ({...local, text: why ? `${why}\n\n${local.text}` : local.text, src:'Offline'});
@@ -1654,10 +1655,10 @@ async function askGemini(q){
     const res = await fetch(AI_URL.replace(/\/$/,'') + '/ask', {method:'POST', headers:{'Content-Type':'application/json'}, signal:ctl.signal,
       body: JSON.stringify({question:redact(q), facts, engine:redact(local.text), device:deviceId()})});
     clearTimeout(t); const j = await res.json().catch(()=>({}));
-    if (!res.ok || !j.text) return off(j.message || (res.status===429 ? "The free AI is busy. Here's the offline answer." : ''));
-    if (!groundedIn(j.text, JSON.stringify(facts), local.text, q)) return off('');
+    if (!res.ok || !j.text) return off(res.status===429 && j.error==='limit' ? j.message : BUSY);
+    if (!groundedIn(j.text, JSON.stringify(facts), local.text, q)) return off('');   // silent: Margin's own numbers win
     return {text:j.text, scn:local.scn, src:'Gemini'};
-  }catch(e){ return off(''); }
+  }catch(e){ return off(navigator.onLine===false ? "You're offline. Here's Margin's own answer." : BUSY); }
 }
 function openAiSettings(){
   const c = aiCfg();
@@ -1675,7 +1676,7 @@ let rc = null, rcInput = null;
 function startScan(){
   if (PREVIEW && !aiCfg().key) return openSheet('Scan a receipt', `<div class="note">Photograph a paper receipt. Margin reads the store, date and total, sorts the items into categories and lets you check everything before it's saved.</div>
     <button class="btn" data-act="scanpick">Take a photo or choose one</button><button class="btn ghost" data-act="scansample">Try a sample receipt</button>
-    <p class="foot">${aiCfg().key?'Read by Claude with your API key.':'Read on this iPhone. Add a Claude API key in Settings for item-level categories.'}</p>`, {cancel:'Back', onClose:null});
+    <p class="foot">${aiCfg().key?'Read by Claude with your API key.':(AI_URL?'Read on this iPhone.':'Read on this iPhone. Add a Claude API key in Settings for item-level categories.')}</p>`, {cancel:'Back', onClose:null});
   pickReceipt();
 }
 function pickReceipt(){
